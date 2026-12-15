@@ -19,7 +19,95 @@ jobs:
           set -e
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
-          mkdir -p app/src/main/java/com/xydrox/engine app/src/main/res/layout app/src/main/res/values
+          python3 - <<'PYEOF'
+          import os, struct, zlib, math
+
+          def write_png(path, w, h, rgba_func):
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              raw = bytearray()
+              for y in range(h):
+                  raw.append(0)
+                  for x in range(w):
+                      r, g, b, a = rgba_func(x, y, w, h)
+                      raw.extend((r & 255, g & 255, b & 255, a & 255))
+              def chunk(tag, data):
+                  crc = zlib.crc32(tag + data) & 0xffffffff
+                  return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
+              ihdr = struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)
+              idat = zlib.compress(bytes(raw), level=9)
+              png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+              with open(path, "wb") as f:
+                  f.write(png)
+
+          def dist_to_seg(px, py, x1, y1, x2, y2):
+              vx, vy = x2 - x1, y2 - y1
+              wx, wy = px - x1, py - y1
+              c1 = vx * wx + vy * wy
+              if c1 <= 0:
+                  return math.hypot(px - x1, py - y1)
+              c2 = vx * vx + vy * vy
+              if c2 <= c1:
+                  return math.hypot(px - x2, py - y2)
+              t = c1 / c2
+              return math.hypot(px - (x1 + t * vx), py - (y1 + t * vy))
+
+          def xydrox_x_pixel(x, y, w, h):
+              nx = (x + 0.5) / w
+              ny = (y + 0.5) / h
+              # Background gelap + bingkai neon biru
+              edge = min(nx, 1.0 - nx, ny, 1.0 - ny)
+              if edge < 0.04:
+                  return (2, 132, 199, 255)
+              if edge < 0.07:
+                  return (56, 189, 248, 255)
+              r, g, b = 6, 11, 20
+
+              # Dua diagonal membentuk huruf X besar tegas
+              d1 = dist_to_seg(nx, ny, 0.22, 0.22, 0.78, 0.78)
+              d2 = dist_to_seg(nx, ny, 0.78, 0.22, 0.22, 0.78)
+              thick = 0.095
+
+              if d1 < thick or d2 < thick:
+                  # Core putih-cyan menyala + tepi biru terang
+                  if d1 < thick * 0.42 or d2 < thick * 0.42:
+                      return (224, 242, 254, 255)
+                  return (56, 189, 248, 255)
+
+              # Glow halus di sekitar X
+              glow = max(0.0, 1.0 - min(d1, d2) / (thick * 2.2))
+              if glow > 0:
+                  r = min(255, int(r + glow * 14))
+                  g = min(255, int(g + glow * 95))
+                  b = min(255, int(b + glow * 165))
+              return (r, g, b, 255)
+
+          sizes = {
+              "app/src/main/res/mipmap-mdpi/ic_launcher.png": 48,
+              "app/src/main/res/mipmap-mdpi/ic_launcher_round.png": 48,
+              "app/src/main/res/mipmap-hdpi/ic_launcher.png": 72,
+              "app/src/main/res/mipmap-hdpi/ic_launcher_round.png": 72,
+              "app/src/main/res/mipmap-xhdpi/ic_launcher.png": 96,
+              "app/src/main/res/mipmap-xhdpi/ic_launcher_round.png": 96,
+              "app/src/main/res/mipmap-xxhdpi/ic_launcher.png": 144,
+              "app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png": 144,
+              "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png": 192,
+              "app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png": 192,
+              "app/src/main/res/drawable/xydrox_logo.png": 256,
+          }
+          for p, sz in sizes.items():
+              write_png(p, sz, sz, xydrox_x_pixel)
+
+          # Buat aset raw tambahan agar paket APK lebih berat & berisi profil engine
+          os.makedirs("app/src/main/res/raw", exist_ok=True)
+          with open("app/src/main/res/raw/xydrox_engine_profile.bin", "wb") as f:
+              block = b"XYDROX_ENGINE_CORE_PROFILE_V3_" + (b"\x58\x44\x00\xFF" * 256)
+              for i in range(640):
+                  f.write(f"SEG_{i:04d}_".encode() + block)
+          PYEOF
+
+          mkdir -p app/src/main/java/com/xydrox/engine \
+                   app/src/main/res/layout \
+                   app/src/main/res/values
 
           printf "android.useAndroidX=true\norg.gradle.jvmargs=-Xmx2048m\n" > gradle.properties
 
@@ -52,8 +140,8 @@ jobs:
                   applicationId = "com.xydrox.engine"
                   minSdk = 24
                   targetSdk = 35
-                  versionCode = 1
-                  versionName = "1.0.0"
+                  versionCode = 3
+                  versionName = "3.0.0"
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -79,14 +167,24 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-              <application android:label="@string/app_name" android:theme="@style/Theme.Material3.Dark.NoActionBar">
+              <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+              <queries>
+                  <package android:name="moe.shizuku.privileged.api" />
+              </queries>
+
+              <application
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="@string/app_name"
+                  android:theme="@style/Theme.Material3.Dark.NoActionBar">
                   <provider
                       android:name="rikka.shizuku.ShizukuProvider"
                       android:authorities="${applicationId}.shizuku"
                       android:enabled="true"
                       android:exported="true"
                       android:multiprocess="false"
-                      android:permission="android.permission.GRANT_RUNTIME_PERMISSION" />
+                      android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
                   <service android:name=".FloatingOverlayService" android:enabled="true" android:exported="false" />
                   <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
                       <intent-filter>
@@ -101,73 +199,58 @@ jobs:
 
           cat <<'EOF' > app/src/main/res/layout/activity_main.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+          <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
               android:layout_height="match_parent"
-              android:background="#060B14">
+              android:background="#060B14"
+              android:fillViewport="true">
+
               <LinearLayout
-                  android:id="@+id/gateContainer"
                   android:layout_width="match_parent"
-                  android:layout_height="match_parent"
-                  android:gravity="center"
+                  android:layout_height="wrap_content"
                   android:orientation="vertical"
-                  android:padding="24dp">
-                  <TextView
-                      android:layout_width="wrap_content"
-                      android:layout_height="wrap_content"
-                      android:text="XYDROX ENGINE"
-                      android:textColor="#38BDF8"
-                      android:textSize="26sp"
-                      android:textStyle="bold" />
-                  <TextView
-                      android:id="@+id/tvGateStatus"
+                  android:padding="16dp">
+
+                  <LinearLayout
                       android:layout_width="match_parent"
                       android:layout_height="wrap_content"
-                      android:layout_marginTop="16dp"
                       android:background="#0F172A"
-                      android:padding="14dp"
-                      android:text="Wajib aktifkan Shizuku / Wireless ADB."
-                      android:textColor="#F8FAFC" />
-                  <Button
-                      android:id="@+id/btnGateRequest"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:layout_marginTop="12dp"
-                      android:text="Minta Izin Shizuku" />
-                  <Button
-                      android:id="@+id/btnGateRefresh"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:layout_marginTop="8dp"
-                      android:text="Cek Ulang Status" />
-              </LinearLayout>
-              <LinearLayout
-                  android:id="@+id/mainWorkspace"
-                  android:layout_width="match_parent"
-                  android:layout_height="match_parent"
-                  android:orientation="vertical"
-                  android:padding="16dp"
-                  android:visibility="gone">
-                  <TextView
-                      android:id="@+id/tvBadgeMode"
-                      android:layout_width="wrap_content"
-                      android:layout_height="wrap_content"
-                      android:text="XyDrox Engine"
-                      android:textColor="#38BDF8"
-                      android:textSize="18sp"
-                      android:textStyle="bold" />
-                  <Button
-                      android:id="@+id/btnOpenGameSpace"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:layout_marginTop="12dp"
-                      android:text="Buka Game Space" />
-                  <Button
-                      android:id="@+id/btnToggleOverlay"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:layout_marginTop="8dp"
-                      android:text="Toggle Floating Overlay" />
+                      android:gravity="center_vertical"
+                      android:orientation="horizontal"
+                      android:padding="14dp">
+
+                      <ImageView
+                          android:layout_width="56dp"
+                          android:layout_height="56dp"
+                          android:contentDescription="Logo XyDrox"
+                          android:src="@drawable/xydrox_logo" />
+
+                      <LinearLayout
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_marginStart="12dp"
+                          android:layout_weight="1"
+                          android:orientation="vertical">
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="XYDROX ENGINE"
+                              android:textColor="#38BDF8"
+                              android:textSize="20sp"
+                              android:textStyle="bold" />
+
+                          <TextView
+                              android:id="@+id/tvBadgeMode"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="2dp"
+                              android:text="Mengecek status Shizuku..."
+                              android:textColor="#94A3B8"
+                              android:textSize="13sp" />
+                      </LinearLayout>
+                  </LinearLayout>
+
                   <TextView
                       android:id="@+id/tvDeviceStats"
                       android:layout_width="match_parent"
@@ -177,14 +260,51 @@ jobs:
                       android:fontFamily="monospace"
                       android:padding="12dp"
                       android:textColor="#E2E8F0" />
+
+                  <Button
+                      android:id="@+id/btnOpenGameSpace"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="12dp"
+                      android:backgroundTint="#0284C7"
+                      android:text="Buka Game Space (Wajib Shizuku)"
+                      android:textColor="#FFFFFF" />
+
+                  <Button
+                      android:id="@+id/btnToggleOverlay"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="8dp"
+                      android:backgroundTint="#1E293B"
+                      android:text="Toggle Floating Overlay (Wajib Shizuku)"
+                      android:textColor="#38BDF8" />
+
+                  <Button
+                      android:id="@+id/btnRequestPerm"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="8dp"
+                      android:backgroundTint="#0F172A"
+                      android:text="Cek / Minta Izin Shizuku"
+                      android:textColor="#E2E8F0" />
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="16dp"
+                      android:text="Daftar Aplikasi (Launch via Shizuku)"
+                      android:textColor="#38BDF8"
+                      android:textSize="14sp"
+                      android:textStyle="bold" />
+
                   <LinearLayout
                       android:id="@+id/gameListContainer"
                       android:layout_width="match_parent"
                       android:layout_height="wrap_content"
-                      android:layout_marginTop="10dp"
+                      android:layout_marginTop="8dp"
                       android:orientation="vertical" />
               </LinearLayout>
-          </FrameLayout>
+          </ScrollView>
           EOF
 
           cat <<'EOF' > app/src/main/res/layout/activity_game_space.xml
@@ -195,13 +315,28 @@ jobs:
               android:background="#060B14"
               android:orientation="vertical"
               android:padding="20dp">
-              <TextView
-                  android:layout_width="wrap_content"
+
+              <LinearLayout
+                  android:layout_width="match_parent"
                   android:layout_height="wrap_content"
-                  android:text="XYDROX GAME SPACE"
-                  android:textColor="#38BDF8"
-                  android:textSize="20sp"
-                  android:textStyle="bold" />
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal">
+
+                  <ImageView
+                      android:layout_width="40dp"
+                      android:layout_height="40dp"
+                      android:src="@drawable/xydrox_logo" />
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="10dp"
+                      android:text="XYDROX GAME SPACE"
+                      android:textColor="#38BDF8"
+                      android:textSize="20sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+
               <TextView
                   android:id="@+id/tvGsDetail"
                   android:layout_width="match_parent"
@@ -210,6 +345,7 @@ jobs:
                   android:background="#0F172A"
                   android:padding="14dp"
                   android:textColor="#E2E8F0" />
+
               <Button
                   android:id="@+id/btnGsExit"
                   android:layout_width="wrap_content"
@@ -221,27 +357,64 @@ jobs:
 
           cat <<'EOF' > app/src/main/java/com/xydrox/engine/ShizukuGate.kt
           package com.xydrox.engine
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Intent
           import android.content.pm.PackageManager
           import rikka.shizuku.Shizuku
+
           object ShizukuGate {
               fun isConnected(): Boolean = try { Shizuku.pingBinder() } catch (_: Throwable) { false }
+
               fun hasPerm(): Boolean = try {
-                  isConnected() && !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+                  if (!isConnected()) false
+                  else if (Shizuku.isPreV11()) true
+                  else Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
               } catch (_: Throwable) { false }
+
               fun isReady(): Boolean = isConnected() && hasPerm()
+
               fun mode(): String {
-                  if (!isConnected()) return "Tidak Terhubung"
+                  if (!isConnected()) return "Shizuku Nonaktif"
                   return when (try { Shizuku.getUid() } catch (_: Throwable) { -1 }) {
-                      2000 -> "Wireless ADB / Shell (UID 2000)"
-                      0 -> "Root Shell (UID 0)"
+                      2000 -> "Shizuku ADB / Shell (UID 2000)"
+                      0 -> "Shizuku Root (UID 0)"
                       else -> "Shizuku Aktif"
                   }
+              }
+
+              fun ensureShizukuOrShowDialog(activity: Activity, onGranted: () -> Unit) {
+                  if (isReady()) {
+                      onGranted()
+                      return
+                  }
+                  if (isConnected() && !hasPerm() && !Shizuku.isPreV11()) {
+                      try {
+                          Shizuku.requestPermission(101)
+                      } catch (_: Throwable) {}
+                  }
+                  AlertDialog.Builder(activity)
+                      .setTitle("XyDrox Engine")
+                      .setMessage("Tolong Aktifkan Shizuku")
+                      .setCancelable(false)
+                      .setPositiveButton("Buka Shizuku") { _, _ ->
+                          val launch = activity.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                          if (launch != null) {
+                              activity.startActivity(launch)
+                          }
+                      }
+                      .setNegativeButton("Close") { dialog, _ ->
+                          dialog.dismiss()
+                      }
+                      .show()
               }
           }
           EOF
 
           cat <<'EOF' > app/src/main/java/com/xydrox/engine/MainActivity.kt
           package com.xydrox.engine
+
           import android.app.ActivityManager
           import android.content.Context
           import android.content.Intent
@@ -250,7 +423,6 @@ jobs:
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
-          import android.view.View
           import android.widget.Button
           import android.widget.LinearLayout
           import android.widget.TextView
@@ -259,67 +431,105 @@ jobs:
           import rikka.shizuku.Shizuku
 
           class MainActivity : AppCompatActivity() {
+
+              private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+                  runOnUiThread { refreshStats() }
+              }
+
+              private val binderDeadListener = Shizuku.OnBinderDeadListener {
+                  runOnUiThread { refreshStats() }
+              }
+
               private val permListener = Shizuku.OnRequestPermissionResultListener { code, res ->
-                  if (code == 101) runOnUiThread {
-                      if (res != PackageManager.PERMISSION_GRANTED) Toast.makeText(this, "Izin Shizuku wajib diberikan", Toast.LENGTH_SHORT).show()
-                      refreshGate()
+                  if (code == 101) {
+                      runOnUiThread {
+                          if (res == PackageManager.PERMISSION_GRANTED) {
+                              Toast.makeText(this, "Izin Shizuku aktif", Toast.LENGTH_SHORT).show()
+                          }
+                          refreshStats()
+                      }
                   }
               }
+
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   setContentView(R.layout.activity_main)
+
+                  Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+                  Shizuku.addBinderDeadListener(binderDeadListener)
                   Shizuku.addRequestPermissionResultListener(permListener)
-                  findViewById<Button>(R.id.btnGateRequest).setOnClickListener {
-                      if (!ShizukuGate.isConnected()) Toast.makeText(this, "Aktifkan Shizuku / Wireless ADB dulu", Toast.LENGTH_SHORT).show()
-                      else if (!ShizukuGate.hasPerm() && !Shizuku.isPreV11()) Shizuku.requestPermission(101)
-                      refreshGate()
-                  }
-                  findViewById<Button>(R.id.btnGateRefresh).setOnClickListener { refreshGate() }
-                  findViewById<Button>(R.id.btnOpenGameSpace).setOnClickListener {
-                      if (ShizukuGate.isReady()) startActivity(Intent(this, GameSpaceActivity::class.java)) else refreshGate()
-                  }
-                  findViewById<Button>(R.id.btnToggleOverlay).setOnClickListener {
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                          return@setOnClickListener
+
+                  findViewById<Button>(R.id.btnRequestPerm).setOnClickListener {
+                      ShizukuGate.ensureShizukuOrShowDialog(this) {
+                                                    Toast.makeText(this, "Shizuku sudah siap!", Toast.LENGTH_SHORT).show()
+                          refreshStats()
                       }
-                      val i = Intent(this, FloatingOverlayService::class.java)
-                      if (FloatingOverlayService.isRunning) stopService(i) else startService(i)
                   }
+
+                  findViewById<Button>(R.id.btnOpenGameSpace).setOnClickListener {
+                      ShizukuGate.ensureShizukuOrShowDialog(this) {
+                          startActivity(Intent(this, GameSpaceActivity::class.java))
+                      }
+                  }
+
+                  findViewById<Button>(R.id.btnToggleOverlay).setOnClickListener {
+                      ShizukuGate.ensureShizukuOrShowDialog(this) {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                              startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                              return@ensureShizukuOrShowDialog
+                          }
+                          val i = Intent(this, FloatingOverlayService::class.java)
+                          if (FloatingOverlayService.isRunning) stopService(i) else startService(i)
+                      }
+                  }
+
                   loadApps()
-                  refreshGate()
+                  refreshStats()
               }
-              override fun onResume() { super.onResume(); refreshGate() }
-              override fun onDestroy() { super.onDestroy(); Shizuku.removeRequestPermissionResultListener(permListener) }
-              private fun refreshGate() {
-                  val gate = findViewById<View>(R.id.gateContainer)
-                  val work = findViewById<View>(R.id.mainWorkspace)
-                  val status = findViewById<TextView>(R.id.tvGateStatus)
-                  if (!ShizukuGate.isReady()) {
-                      gate.visibility = View.VISIBLE; work.visibility = View.GONE
-                      status.text = if (!ShizukuGate.isConnected()) "Shizuku / Wireless ADB belum aktif." else "Shizuku terhubung (${ShizukuGate.mode()}), klik Minta Izin Shizuku."
-                  } else {
-                      gate.visibility = View.GONE; work.visibility = View.VISIBLE
-                      findViewById<TextView>(R.id.tvBadgeMode).text = "XyDrox Engine • ${ShizukuGate.mode()}"
-                      val actMgr = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-                      val mem = ActivityManager.MemoryInfo()
-                      actMgr.getMemoryInfo(mem)
-                      findViewById<TextView>(R.id.tvDeviceStats).text = "Model: ${Build.MODEL}\nAndroid: ${Build.VERSION.RELEASE}\nRAM: ${mem.availMem / (1024 * 1024)} / ${mem.totalMem / (1024 * 1024)} MB"
-                  }
+
+              override fun onResume() {
+                  super.onResume()
+                  refreshStats()
               }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  Shizuku.removeBinderReceivedListener(binderReceivedListener)
+                  Shizuku.removeBinderDeadListener(binderDeadListener)
+                  Shizuku.removeRequestPermissionResultListener(permListener)
+              }
+
+              private fun refreshStats() {
+                  findViewById<TextView>(R.id.tvBadgeMode).text =
+                      if (ShizukuGate.isReady()) "Siap • ${ShizukuGate.mode()}" else "Perlu Shizuku • ${ShizukuGate.mode()}"
+
+                  val actMgr = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                  val mem = ActivityManager.MemoryInfo()
+                  actMgr.getMemoryInfo(mem)
+                  findViewById<TextView>(R.id.tvDeviceStats).text =
+                      "Engine   : XyDrox Engine v3.0\n" +
+                      "Shizuku  : ${if (ShizukuGate.isReady()) "GRANTED" else "NOT READY"}\n" +
+                      "Device   : ${Build.MODEL}\n" +
+                      "Android  : ${Build.VERSION.RELEASE}\n" +
+                      "RAM Free : ${mem.availMem / (1024 * 1024)} / ${mem.totalMem / (1024 * 1024)} MB"
+              }
+
               private fun loadApps() {
                   val box = findViewById<LinearLayout>(R.id.gameListContainer)
                   box.removeAllViews()
                   val pm = packageManager
                   val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-                      .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }.distinctBy { it.first }.take(10)
+                      .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+                      .distinctBy { it.first }
+                      .take(10)
                   for ((pkg, name) in apps) {
                       if (pkg == packageName) continue
                       box.addView(Button(this).apply {
                           text = "Launch: $name"
                           setOnClickListener {
-                              if (!ShizukuGate.isReady()) { refreshGate(); return@setOnClickListener }
-                              pm.getLaunchIntentForPackage(pkg)?.let { startActivity(it) }
+                              ShizukuGate.ensureShizukuOrShowDialog(this@MainActivity) {
+                                  pm.getLaunchIntentForPackage(pkg)?.let { startActivity(it) }
+                              }
                           }
                       })
                   }
@@ -329,16 +539,22 @@ jobs:
 
           cat <<'EOF' > app/src/main/java/com/xydrox/engine/GameSpaceActivity.kt
           package com.xydrox.engine
+
           import android.os.Bundle
           import android.widget.Button
           import android.widget.TextView
           import androidx.appcompat.app.AppCompatActivity
+
           class GameSpaceActivity : AppCompatActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  if (!ShizukuGate.isReady()) { finish(); return }
+                  if (!ShizukuGate.isReady()) {
+                      finish()
+                      return
+                  }
                   setContentView(R.layout.activity_game_space)
-                  findViewById<TextView>(R.id.tvGsDetail).text = "Mode Akses: ${ShizukuGate.mode()}\nGame Space aktif."
+                  findViewById<TextView>(R.id.tvGsDetail).text =
+                      "Status: Aktif\nMode Akses: ${ShizukuGate.mode()}\nGame Space XyDrox siap digunakan."
                   findViewById<Button>(R.id.btnGsExit).setOnClickListener { finish() }
               }
           }
@@ -346,6 +562,7 @@ jobs:
 
           cat <<'EOF' > app/src/main/java/com/xydrox/engine/FloatingOverlayService.kt
           package com.xydrox.engine
+
           import android.app.Service
           import android.content.Intent
           import android.graphics.Color
@@ -355,32 +572,46 @@ jobs:
           import android.view.Gravity
           import android.view.WindowManager
           import android.widget.Button
+
           class FloatingOverlayService : Service() {
               companion object { var isRunning = false }
               private var wm: WindowManager? = null
               private var bubble: Button? = null
+
               override fun onBind(intent: Intent?): IBinder? = null
+
               override fun onCreate() {
                   super.onCreate()
                   isRunning = true
                   wm = getSystemService(WINDOW_SERVICE) as WindowManager
                   val btn = Button(this).apply {
-                      text = "XD"; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#0284C7"))
+                      text = "X"
+                      setTextColor(Color.WHITE)
+                      setBackgroundColor(Color.parseColor("#0284C7"))
                       setOnClickListener {
-                          startActivity(Intent(this@FloatingOverlayService, GameSpaceActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                          startActivity(Intent(this@FloatingOverlayService, GameSpaceActivity::class.java).apply {
+                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          })
                       }
                   }
                   val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                   else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
                   val params = WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-                      type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      type,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT
                   ).apply { gravity = Gravity.TOP or Gravity.START; x = 80; y = 240 }
-                  wm?.addView(btn, params); bubble = btn
+                  wm?.addView(btn, params)
+                  bubble = btn
               }
+
               override fun onDestroy() {
-                  super.onDestroy(); isRunning = false
-                  bubble?.let { try { wm?.removeView(it) } catch (_: Throwable) {} }; bubble = null
+                  super.onDestroy()
+                  isRunning = false
+                  bubble?.let { try { wm?.removeView(it) } catch (_: Throwable) {} }
+                  bubble = null
               }
           }
           EOF
